@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jarvis · 个人管家</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:900px;padding:30px 5% 80px;background:radial-gradient(ellipse at top,#123047,transparent 65%),#080f18;color:#edf7ff;font:16px/1.65 system-ui;min-height:100vh;color-scheme:dark}
+header,nav,section,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;letter-spacing:4px}
+small,footer,p{color:#9eb6ca;letter-spacing:normal}
+.hero{text-align:center;margin:50px auto 28px}
+.orb{margin:auto;width:78px;height:78px;border-radius:50%;background:radial-gradient(circle,#eaffff 12%,#2fdbff 23%,#064662 39%,transparent 41%),repeating-conic-gradient(#74efff 0 3deg,transparent 3deg 9deg);border:5px double #50dcff;box-shadow:0 0 44px #16c8ff55,inset 0 0 14px cyan}
+h1{font-size:28px;margin:20px 0 4px}
+p{margin:4px 0;overflow-wrap:anywhere}
+form,article,#response{background:#101e2deb;border:1px solid #284356;padding:18px;border-radius:18px;margin:10px 0}
+form:focus-within{border-color:#59dce5}
+textarea{display:block;background:none;border:none;width:100%;resize:vertical;font:inherit;outline:none}
+button,select,input{background:#192e40;color:inherit;border:1px solid transparent;border-radius:9px;padding:9px;font:14px system-ui;cursor:pointer;max-width:100%}
+button:hover,input:focus,select:focus{border-color:#69e6ff}
+.primary{background:#73edff;color:#073044;font-weight:bold;margin-left:auto;padding:10px 20px}
+nav{margin-top:32px;border-bottom:1px solid #284356;padding-bottom:10px}
+nav button{background:none;color:#99afc3}
+.active,b,output{color:#75eaff}
+.active{background:#173343}
+output{display:block;font-size:14px}
+h3{margin:6px 0;overflow-wrap:anywhere}
+footer{margin-top:16px;font-size:13px}
+.empty{text-align:center;padding:36px 0}
+</style>
+<header><strong>J A R V I S</strong><small id="day"></small></header>
+<div class="hero"><div class="orb"></div><h1 id="headline"></h1><p id="brief"></p></div>
+<form>
+<textarea aria-label="告诉 Jarvis" maxlength="1000" rows="3" placeholder="有什么要交给我？比如，明天和团队确认上线时间…" required></textarea>
+<section>
+<select aria-label="类别"><option value="">自动分类</option><option>任务</option><option>关注</option><option>稍后</option></select>
+<input type="date" aria-label="处理或回顾日期">
+<label><input type="checkbox"> 重要</label>
+<button type="button" hidden id="cancel">取消</button>
+<button type="button" id="ask">问 Jarvis</button>
+<button class="primary">交给我 ↑</button>
+</section>
+</form>
+<small>问 Jarvis 会发送输入内容和未完成事项给 DeepSeek。留空可生成今日计划。</small>
+<div id="response" hidden aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
+<output role="status"></output>
+<nav></nav><main></main>
+<footer>仅保存在当前浏览器 · 日常记录使用本地规则 · 打开页面查看到期事项</footer>
+<script>
+const $ = selector => document.querySelector(selector)
+const form = $('form'), note = $('textarea'), kind = $('select'), date = $('input'), priority = $('label input')
+const key = 'jarvis.items.v1'
+let items = JSON.parse(localStorage.getItem(key) || '[]'), tab = '今天', editing = null
+$('#ask').onclick=async function(){
+  const panel=$('#response')
+  const question=note.value.trim() || '今天该怎么安排？'
+  const tasks=items.filter(x=>!x.done).map(({text,type,due,important})=>({text,type,due,important}))
+  this.disabled=true
+  panel.hidden=false
+  panel.textContent='Jarvis 正在思考…'
+  try{
+    const result=await fetch('/api/ask',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({today:day(),question,tasks}),
+      signal:AbortSignal.timeout(120000)
+    })
+    const data=await result.json()
+    panel.textContent=result.ok ? question+'\n\n'+data.answer : data.error
+  }catch{
+    panel.textContent='请求超时或服务不可用，请确认已运行 python3 server.py。'
+  }finally{
+    this.disabled=false
+  }
+}
+function day(offset=0){
+  const d = new Date()
+  d.setDate(d.getDate()+offset)
+  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
+}
+function suggest(text,type){
+  if(type==='关注') return '查看原始来源，记录上次以来的变化。如果需要行动，把它改成任务。'
+  if(/会议|开会|沟通|联系|确认|打电话/.test(text)) return '先写下需要对方确认的一个问题，再约时间，聊完记下结论和负责人。'
+  if(/买|选择|比较/.test(text)) return '先定预算和两个硬性条件，只比较符合条件的三个选项。'
+  if(/故障|错误|报错|问题/.test(text)) return '记下预期和实际结果，找到能复现问题的最短步骤，再逐项排查。'
+  if(/报告|方案|写/.test(text)) return '先写一句你希望读者记住的结论，再列三条支持它的事实。'
+  return type==='稍后'?'回顾时先判断还值不值得做。如果值得，改为任务并定下日期。':'先写下怎样才算完成，花 10 分钟做出一个可检查的初稿。'
+}
+function save(next){
+  try{localStorage.setItem(key,JSON.stringify(next))}
+  catch{$('output').textContent='保存失败，请检查浏览器存储空间。';return false}
+  items=next
+  render()
+  return true
+}
+function reset(){
+  form.reset()
+  editing=null
+  $('#cancel').hidden=true
+  $('.primary').textContent='交给我 ↑'
+}
+$('#cancel').onclick=reset
+form.onsubmit=e=>{
+  e.preventDefault()
+  const text=note.value.trim()
+  if(!text) return
+  const type=kind.value || (/稍后|来不及|以后|回头|事后|没空/.test(text)?'稍后':/关注|关心|留意|跟踪/.test(text)?'关注':'任务')
+  const offset=/后天/.test(text)?2:/明天|明早|明晚/.test(text)?1:/今天|今晚/.test(text)?0:/下周/.test(text)?8-(new Date().getDay()||7):type==='关注'?7:type==='稍后'?1:0
+  const due=date.value||day(offset)
+  const item={id:editing??crypto.randomUUID(),text,type,due,important:priority.checked||(!editing&&/紧急|务必|必须/.test(text)),done:false}
+  tab=due<=day()?'今天':'待办'
+  if(save([item,...items.filter(x=>x.id!==item.id)])){
+    $('output').textContent='已安排 · '+type+' · '+due+(type==='任务'?' 处理':' 回顾')
+    reset()
+  }
+}
+function add(parent,tag,text,action){
+  const el=document.createElement(tag)
+  el.textContent=text
+  if(action) el.onclick=action
+  parent.append(el)
+  return el
+}
+let today
+function render(){
+  today=day()
+  $('#day').textContent=new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})
+  const open=items.filter(x=>!x.done)
+  const groups={
+    今天:open.filter(x=>x.due<=today).sort((a,b)=>b.important-a.important||a.due.localeCompare(b.due)),
+    待办:open.sort((a,b)=>a.due.localeCompare(b.due)),
+    关注:open.filter(x=>x.type==='关注'),
+    稍后:open.filter(x=>x.type==='稍后'),
+    已完成:items.filter(x=>x.done)
+  }
+  const list=groups.今天
+  $('#headline').textContent=list.length?'今天有 '+list.length+' 件事等你处理':'今天，想安排点什么？'
+  $('#brief').textContent=list.length?'建议先处理「'+list[0].text+'」':open.length?'下一件事在 '+open[0].due:'把任务、关心的事和来不及解决的问题交给我。'
+  $('nav').replaceChildren()
+  for(const name in groups){
+    add($('nav'),'button',name+' '+groups[name].length,()=>{tab=name;render()}).className=name===tab?'active':''
+  }
+  const main=$('main')
+  main.replaceChildren()
+  if(!groups[tab].length) add(main,'p',tab==='今天'?'今天没有待处理的事。试试输入「回头研究换电脑的方案」。':'这里还没有记录。').className='empty'
+  for(const x of groups[tab]){
+    const card=add(main,'article','')
+    add(card,'b',(x.important?'★ 重要 · ':'')+x.type+' · '+(x.due<today&&!x.done?'已过期 ':'')+x.due)
+    add(card,'h3',x.text)
+    if(!x.done) add(card,'p',suggest(x.text,x.type))
+    const actions=add(card,'footer','')
+    function update(change){
+      if(save(items.map(i=>i.id===x.id?{...i,...change}:i))){
+        if(editing===x.id) reset()
+        $('output').textContent=change.due?'已改至 '+change.due:change.done?'已完成，可在「已完成」中恢复。':'已恢复到待办。'
+      }
+    }
+    add(actions,'button',x.done?'恢复':'✓ 完成',()=>update({done:!x.done}))
+    if(!x.done){
+      if(x.due<=today) add(actions,'button','推到明天',()=>update({due:day(1)}))
+      if(x.type==='关注') add(actions,'button','一周后回顾',()=>update({due:day(7)}))
+      add(actions,'button','编辑',()=>{
+        editing=x.id
+        note.value=x.text
+        kind.value=x.type
+        date.value=x.due
+        priority.checked=x.important
+        $('#cancel').hidden=false
+        $('.primary').textContent='保存修改'
+        note.focus()
+      })
+    }
+    add(actions,'button','删除',()=>{
+      if(confirm('永久删除这条记录？')&&save(items.filter(i=>i.id!==x.id))){
+        if(editing===x.id) reset()
+        $('output').textContent='已删除'
+      }
+    })
+  }
+}
+render()
+setInterval(()=>{if(today!==day())render()},30000)
+window.onstorage=e=>{if(e.key===key){items=JSON.parse(e.newValue||'[]');render()}}
+</script>
+</html>
